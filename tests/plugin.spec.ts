@@ -76,10 +76,17 @@ function harness(workspace: string = WORKSPACE, options: { readonly globalRoot?:
       resolve: async (path: string) => ({ path, displayPath: path }),
       stat: async (target: { path: string }) => {
         try {
-          const info = await stat(target.path)
-          // `mtimeMs` rides along: the row revalidates its cached switches
-          // against it, so a stub that dropped it would hide staleness.
-          return { type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other', size: info.size, mtimeMs: info.mtimeMs }
+          const info = await stat(target.path, { bigint: true })
+          // `version` is the freshness token the real `FsInfo` carries —
+          // `FsInfo` has no mtime field, so the stub must not invent one. The
+          // row revalidates its cached switches against this token; forming it
+          // like the local backend (dev/ino/size/mtimeNs/ctimeNs) keeps the
+          // stub honest about same-size rewrites.
+          return {
+            type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
+            size: Number(info.size),
+            version: `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`,
+          }
         } catch { return undefined }
       },
       readText: async (target: { path: string }) => await readFile(target.path, 'utf8'),
@@ -399,6 +406,28 @@ describe('project-level layer switches', () => {
     expect(await provider?.list({ cwd: workspace })).toEqual([])
     // The fixture workspace keeps its skill, proving the switch is what emptied it.
     expect(await harnessed.skillProvider()?.list({ cwd: WORKSPACE })).toHaveLength(1)
+  })
+
+  it('revalidates the switches when a same-size edit changes only the content', async () => {
+    const harnessed = harness(workspace)
+    const before = 'workspace-conventions:\n  persona: false\n#aaaaaaaaa\n'
+    const after = 'workspace-conventions:\n  persona: true\n#aaaaaaaaaa\n'
+    expect(Buffer.byteLength(before)).toBe(Buffer.byteLength(after))
+    await configure(before)
+    await configured(harnessed, 'rule_status')
+    const status = async (): Promise<{ config: { layers: { persona: boolean } } }> =>
+      await harnessed.tools.find((tool) => tool.name === 'rule_status')?.execute({}) as {
+        config: { layers: { persona: boolean } }
+      }
+    expect((await status()).config.layers.persona).toBe(false)
+
+    // Rewrite through the host filesystem only; the row re-probes on its next
+    // tool call from the size + `FsInfo.version` stamp. A stamp built from the
+    // removed `mtimeMs` field stayed at `size:undefined` on the real host, so a
+    // same-size edit never invalidated the cache.
+    await new Promise((resolve) => { setTimeout(resolve, 20) })
+    await configure(after)
+    expect((await status()).config.layers.persona).toBe(true)
   })
 
   it('reports a broken file through the refusal and fails the layers closed', async () => {

@@ -95,8 +95,14 @@ const ctx = {
     resolve: async (path) => ({ path, displayPath: path }),
     stat: async (target) => {
       try {
-        const info = await statFile(target.path)
-        return { type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other', size: info.size }
+        // Mirror the host's `FsInfo`: freshness is the opaque `version` token
+        // (local backend: dev/ino/size/mtimeNs/ctimeNs), not an mtime field.
+        const info = await statFile(target.path, { bigint: true })
+        return {
+          type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
+          size: Number(info.size),
+          version: `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`,
+        }
       } catch { return undefined }
     },
     readText: async (target) => await readFile(target.path, 'utf8'),

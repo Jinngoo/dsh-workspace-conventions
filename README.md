@@ -269,6 +269,8 @@ pnpm typecheck  # tsc -p tsconfig.json --noEmit
 
 `lib/` 不入库（见 `.gitignore`），但**必须构建后才会被加载**，因为 DSH 按 `main`/`exports` 加载。`build` 会先清空 `lib/`：`tsc` 不会删除输出目录里已存在的陈旧文件，而校验脚本按固定路径 import 构建产物，留着旧副本会静默加载过期代码。
 
+仓库根的 `pnpm-workspace.yaml` 只做一件事：用 `minimumReleaseAgeExclude` 列出本次升级到 `0.3.0-rc.2` 的 DSH 包。这些包刚发布，pnpm 12 的依赖冷却（`minimumReleaseAge`）会拦截；排除项只针对精确的 `包名@版本`，**不要**为此全局关闭冷却或改成 `minimumReleaseAge: 0`。
+
 ## 校验 profile 覆盖真的命中了
 
 profile 用 `id` 定址来覆盖本包的行（见 `cordis.patch.yml` 与 profile 里的同名条目）。**行 id 一旦对不上，loader 只会警告并跳过该覆盖**，插件静默回落到本 bundle 自带的默认值，而 typecheck、单测、装配层直测都不会报错，因为它们都不读 profile。
@@ -333,10 +335,11 @@ dsh plugin --profile <profile> add <本仓库所在目录的绝对路径>
 
 ## 升级注意
 
-- 兼容门禁在 dsh 0.2.1-alpha.3 起**先看 `engines.dsh`**；声明了它，dsh peer 范围就不再参与判定。本包声明 `engines.dsh: ^0.2.0-rc.1`，peer 也收窄到 `^0.2.0-rc.1`（0.1.x 不再承诺：构建用的静态类型已对齐到 0.2.1-rc.2，和 0.1.x 的运行时不再保证一致）。升到 dsh 0.3 时先改这两处，或用 `dsh plugin --profile web allow-version` 授予精确版本豁免；否则**整个 Bundle 会在启动时被静默跳过**（不报错，只在日志里留一行）。
-- 门禁的 semver 判定带 `includePrerelease: true`（`packages/boot/app-boot/src/plugin-compatibility.ts`），所以 `^0.2.0-rc.1` 能接受 `0.2.1-rc.2`；但同一范围在**不带该选项**的普通 `semver.satisfies` 里会判 false——自己写校验脚本时别用默认选项，否则会得到与 DSH 相反的结论。
+- 兼容门禁在 dsh 0.2.1-alpha.3 起**先看 `engines.dsh`**；声明了它，dsh peer 范围就不再参与判定。本包 0.10.0 起声明 `engines.dsh: ^0.3.0-rc.2`，peer 同步收窄到 `^0.3.0-rc.2`（0.2.x 不再承诺：构建用的静态类型已对齐到 DSH 0.3.0-rc.2，和 0.2.x 的运行时不再保证一致）。升到更新的 dsh 时先改这两处，或用 `dsh plugin --profile web allow-version` 授予精确版本豁免；否则**整个 Bundle 会在启动时被静默跳过**（不报错，只在日志里留一行）。
+- 门禁的 semver 判定带 `includePrerelease: true`（`packages/boot/app-boot/src/plugin-compatibility.ts`），所以 `^0.3.0-rc.2` 能接受 `0.3.0-rc.2` 及其后的 `0.3.x`；但同一范围在**不带该选项**的普通 `semver.satisfies` 里会判 false——自己写校验脚本时别用默认选项，否则会得到与 DSH 相反的结论。
+- DSH 0.3 的运行要求是 Node `^24.22.3 || >=26.13.1`（见 deepseek-harness 根 `package.json` 的 `engines.node`，升级指南 `v0.2.3-alpha.1/node-24-22-3` 也说明不再支持旧 24.x）；本包 `engines.node` 同步收窄。开发机的旧 Node 可能仍能跑 `pnpm test`，但不代表 DSH 运行时支持它。
 - `devDependencies` 里的 `@deepseek-ai/dsh-*` 必须与**正在跑的运行时**同一个版本：它是构建时的类型来源，也是 `link:` 安装后插件自己 `node_modules` 里的运行时副本来源。两者错版时 typecheck 全绿也说明不了运行时契约。
-- `@deepseek-ai/cordis` / `@deepseek-ai/schemastery` 不是 dsh 包，不参与兼容门禁；但版本要和 harness 的 vendored 副本对齐（当前 4.0.5 / 3.18.5），否则 `Config` 会被当成非原生 schema。
+- `@deepseek-ai/cordis` / `@deepseek-ai/schemastery` 不是 dsh 包，不参与兼容门禁；但版本要和 harness 的 vendored 副本对齐（当前 4.2.0 / 3.20.0；`0.3.0-rc.2` 的 dsh 包 peer 要求 `cordis ~4.2.0`、`schemastery ~3.20.0`），否则 `Config` 会被当成非原生 schema。
 - `skills` 是**硬依赖**：DSH 的 web profile 里 skill 注册表恒在 host 平面（被禁用的只有各 preset 自己挂载的 `skill-filesystem` 行），缺注册表的组合本来就用不了技能。本行选择在挂载时直接报错，而不是静默降级。
 
 ## 已知限制（当前版本）
@@ -359,6 +362,14 @@ dsh plugin --profile <profile> add <本仓库所在目录的绝对路径>
 设计细节与逐层取舍见 [docs/DESIGN.zh.md](docs/DESIGN.zh.md)（[English](docs/DESIGN.md)）。
 
 ## 变更记录
+
+### 0.10.0 — 对齐 DSH 0.3.0-rc.2
+
+- **版本与依赖对齐**：`engines.dsh` → `^0.3.0-rc.2`；`peerDependencies` 的 8 个 `@deepseek-ai/dsh-*` → `^0.3.0-rc.2`；`devDependencies` 的 8 个 `@deepseek-ai/dsh-*` → `0.3.0-rc.2`；`@deepseek-ai/cordis` → `^4.2.0`、`@deepseek-ai/schemastery` → `^3.20.0`（0.3.0-rc.2 的 dsh 包 peer 要求 `~4.2.0` / `~3.20.0`）。`engines.node` 同步 DSH 0.3 的 `^24.22.3 || >=26.13.1`。
+- **`pnpm-workspace.yaml`**：新增，仅含本次新发布包的 `minimumReleaseAgeExclude`（pnpm 12 的供应链冷却会拦截刚发布的 `0.3.0-rc.2`）；没有全局关闭 `minimumReleaseAge`。
+- **API 核对结论**：对比运行时旧版 `0.2.3-alpha.4` 与 `0.3.0-rc.2` 的 `.d.ts`，本包用到的 `ctx.tools.register(defineTool(...))`（`output.schema/render`）、`ctx.sandboxPolicy.resolve({ session })`、`@deepseek-ai/dsh-sandbox` 的 `SandboxExecutionPolicy` / `approveEscalation` / `validateEscalationArgs` / `writableRoots`、`ctx.systemPrompt.context`、`ctx.skills.registerProvider`、`ctx.agents.currentInitiator`、`ctx.fs.resolve/stat/readText/writeText/listDir`、`tools/result` 与 `agent/created` 事件均未发生需要改代码的签名漂移；`0.3.0-rc.2` 的 `environment` → `host` 改名只涉及 `SkillLookupOptions.environment`、`EscalationEnvironment`、`ToolDefinition.environment` 等字段，本包没有使用，无需迁移。
+- **修复 `workspace.yml` 同尺寸改写不失效**：`configStamp` 原先拼的是 `FsInfo.size + FsInfo.mtimeMs`，但 `FsInfo`（至少自 0.2.3-alpha.4 起、含 0.3.0-rc.2）只有 `version`（不透明新鲜度令牌，本地后端由 `dev/ino/size/mtimeNs/ctimeNs` 组成）和 `size`，没有 `mtimeMs`；真实宿主上戳记一直是 `size:undefined`，同字节数的配置改写不会触发重新探测（只有测试的假 fs 提供了 `mtimeMs`，所以测试没暴露）。现改为 `size + FsInfo.version`，`statAt` 直接使用 `FsInfo` 类型；测试假 fs 与 `verify:workbuddy` 脚本按真实 `FsInfo` 形状提供 `version`（不再伪造 `mtimeMs`），并新增“同尺寸改写后开关生效”的回归用例。README/docs 里“大小与修改时间”的说明同步改为“大小与版本令牌”。
+- **未改动** `cordis.patch.yml`（行 id / 配置结构不变）、工具名与行为契约；`lib/` 已用 0.3.0-rc.2 类型重建。
 
 ### 0.9.0 — 移除情绪（mood）层
 

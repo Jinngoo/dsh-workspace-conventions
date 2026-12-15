@@ -40,7 +40,7 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool, type ToolExecution, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-fs'
+import type { FsInfo } from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -430,11 +430,10 @@ export function apply(ctx: Context, config: Config): void {
   const policyFor = (session: unknown): SandboxExecutionPolicy | undefined =>
     ctx.sandboxPolicy.resolve(session === undefined ? {} : { session: session as never })
 
-  const statAt = async (target: string): Promise<{ readonly type?: string, readonly size?: number, readonly mtimeMs?: number } | undefined> => {
+  const statAt = async (target: string): Promise<FsInfo | undefined> => {
     try {
       const t = await fs.resolve(target)
-      const info = await fs.stat(t)
-      return info as { readonly type?: string, readonly size?: number, readonly mtimeMs?: number } | undefined
+      return await fs.stat(t)
     } catch { return undefined }
   }
 
@@ -708,7 +707,7 @@ export function apply(ctx: Context, config: Config): void {
   const loadConfig = async (workspace: string): Promise<ParsedWorkspaceConfig> => {
     const config = await readWorkspaceConfig(configReader, workspace)
     // The stamp goes on *after* the file exists, so the entry describes the file
-    // that was actually read; a later edit moves the mtime and revalidates.
+    // that was actually read; a later edit changes the fs version token and revalidates.
     configCache.set(workspace, { config, stamp: await configStamp(workspace) })
     if (config.issues.length > 0) {
       ctx.logger.warn(`${WORKSPACE_CONFIG_REL} in ${toPosix(workspace)}: ${config.issues.map((issue) => issue.message).join('; ')}`)
@@ -761,10 +760,16 @@ export function apply(ctx: Context, config: Config): void {
    * `exists` is exactly the stale answer being revalidated. "Absent" is a stamp of
    * its own, so a file that appears later cannot look identical to one that was
    * never there — which is precisely when a reload is needed.
+   *
+   * The freshness token is `FsInfo.version` from `ctx.fs.stat()`. `FsInfo` carries
+   * no mtime field (the local backend folds dev/ino/size/mtimeNs/ctimeNs into
+   * that opaque token), so a size+mtime stamp read an always-undefined field on
+   * the real host and missed same-size rewrites. The token is opaque: compare it
+   * for equality, never parse it.
    */
   const configStamp = async (workspace: string): Promise<string> => {
     const info = await statAt(join(workspace, WORKSPACE_CONFIG_REL))
-    return info === undefined || info.type !== 'file' ? 'absent' : `${String(info.size)}:${String(info.mtimeMs)}`
+    return info === undefined || info.type !== 'file' ? 'absent' : `${String(info.size)}:${String(info.version)}`
   }
 
   /**
