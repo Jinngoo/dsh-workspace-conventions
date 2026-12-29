@@ -441,3 +441,9 @@ dsh plugin --profile <profile> add <本仓库所在目录的绝对路径>
 - **声明 `engines.dsh: ^0.2.0-rc.1`**（dsh 0.2.1-alpha.3 起先看 `engines.dsh`，声明后 peer 范围不再参与判定），peer 同步收窄到 `^0.2.0-rc.1`，去掉 0.1.x 承诺。
 - **不兼容的测试改为按机器条件跳过**：`tests/patch.spec.ts` 里那条「本机 profile 覆盖了基线」断言原本只判断 profile patch 文件**存在**就要求它有本行覆盖，因此任何没手写 profile 覆盖的机器（含 CI）都会红。现在改为解析 profile patch、确认真的含 `workspace-conventions` 行才断言。这是测试的环境依赖缺陷，不是插件行为变更。
 - 用 0.2.1-rc.2 的类型重跑 `pnpm typecheck` 无改动通过，`ctx.tools.register` / `defineTool`、`ctx.skills.registerProvider`、`ctx.systemPrompt.context`、`ctx.agents`、`ctx.sandboxPolicy.resolve`、`ctx.fs`、事件 `tools/result` 与 `agent/created` 均未发生签名漂移。
+
+## 许可
+
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+本项目采用 **MIT + No Capture License（MITNC-1.1）**，属于 source-available（非 OSI 开源）许可证。完整条款见 [LICENSE](LICENSE)。

@@ -3,7 +3,7 @@
   "version": "0.11.0",
   "description": "DSH Bundle：双层作用域（工作区 + 全局 $DSH_HOME）的人格 persona、记忆 memory、规则 rules 与技能 skills；兼容 WorkBuddy（.workbuddy/memory、.workbuddy/rules、.workbuddy/skills）",
   "author": "Jinngoo <jinngoo@qq.com> (https://github.com/Jinngoo)",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Jinngoo/dsh-workspace-conventions.git"
