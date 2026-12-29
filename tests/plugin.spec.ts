@@ -2,18 +2,22 @@
  * End-to-end wiring: drive the real `apply()` against the on-disk fixture.
  *
  * Everything else in this suite tests pure functions. This file is the only
- * place that proves the row actually registers what it claims — seven prompt
- * sections in the right order, thirteen tools, one skill provider, a
- * `tools/result` listener that turns a file touch into a rule injection, and a
- * `tools/pre-execute` gate that asks before cross-workspace writes.
+ * place that proves the row actually registers what it claims — five prompt
+ * sections in the right order, twelve tools, one skill provider, a
+ * `tools/result` listener that turns a file touch into a rule injection, an
+ * `agent/created` prewarm, and the per-call sandbox escalation path for global
+ * writes.
  */
 
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 
 import { apply, type Config } from '../src/index.ts'
 
@@ -45,13 +49,36 @@ interface FakeTool {
   execute: (args: unknown, ...rest: unknown[]) => Promise<unknown>
 }
 
+/** The approval outcome vocabulary `approveEscalation` consumes. */
+type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
+
+/** One approval request as the approval seam receives it from `approveEscalation`. */
+interface ApprovalRequest {
+  readonly agent: unknown
+  readonly toolName: string
+  readonly callId: unknown
+  readonly reason: string
+  readonly signal?: AbortSignal
+}
+
+interface HarnessOptions {
+  readonly globalRoot?: string
+  readonly config?: Partial<Config>
+  /** Overrides the default initiator; `undefined` models a call outside any initiator boundary. */
+  readonly currentInitiator?: () => FakeAgent | undefined
+  /** The policy `sandboxPolicy.resolve()` returns; omitted means unsandboxed. */
+  readonly policy?: SandboxExecutionPolicy
+  /** Stands in for `ctx.get('approval')`; omitted leaves the approval service uncomposed. */
+  readonly approval?: (request: ApprovalRequest) => Promise<ApprovalOutcome>
+}
+
 /**
  * A context providing exactly the six services the row injects.
  *
  * The filesystem stands in for `ctx.fs` with real Node reads, so discovery,
  * parsing and rendering all run against the fixture's actual bytes.
  */
-function harness(workspace: string = WORKSPACE, options: { readonly globalRoot?: string, readonly config?: Partial<Config> } = {}): {
+function harness(workspace: string = WORKSPACE, options: HarnessOptions = {}): {
   /** The prompt sections, carrying the agent they were mounted for. */
   sections: Section[] & { readonly agent: FakeAgent }
   tools: FakeTool[]
@@ -62,14 +89,27 @@ function harness(workspace: string = WORKSPACE, options: { readonly globalRoot?:
     next?: () => Promise<{ readonly kind: string }>,
   ) => unknown
   skillProvider: () => { list: (o: unknown) => Promise<readonly { name: string }[]> } | undefined
+  /** Every `fs.writeText` call, including the sandbox policy the row passed with it. */
+  writes: { readonly path: string, readonly content: string, readonly policy: SandboxExecutionPolicy | undefined }[]
+  /** Every approval request that reached the approval seam. */
+  approvalRequests: ApprovalRequest[]
 } {
   const sections = [] as Section[] & { agent: FakeAgent }
   const tools: FakeTool[] = []
   const handlers = new Map<string, (...args: never[]) => unknown>()
+  const writes: { readonly path: string, readonly content: string, readonly policy: SandboxExecutionPolicy | undefined }[] = []
+  const approvalRequests: ApprovalRequest[] = []
   let factory: ((control: unknown) => unknown) | undefined
   const control = { invalidate: () => undefined, signal: new AbortController().signal }
   const agent: FakeAgent = { session: { header: { cwd: workspace } } }
   sections.agent = agent
+  const approve = options.approval
+  const approvalService = approve === undefined ? undefined : {
+    request: async (request: ApprovalRequest): Promise<ApprovalOutcome> => {
+      approvalRequests.push(request)
+      return await approve(request)
+    },
+  }
 
   const ctx = {
     fs: {
@@ -90,21 +130,23 @@ function harness(workspace: string = WORKSPACE, options: { readonly globalRoot?:
         } catch { return undefined }
       },
       readText: async (target: { path: string }) => await readFile(target.path, 'utf8'),
-      writeText: async (target: { path: string }, content: string) => {
+      writeText: async (target: { path: string }, content: string, _expected?: unknown, _signal?: unknown, policy?: SandboxExecutionPolicy) => {
+        writes.push({ path: target.path, content, policy })
         await mkdir(dirname(target.path), { recursive: true })
         await writeFile(target.path, content, 'utf8')
       },
       listDir: async (target: { path: string }) => (await readdir(target.path, { withFileTypes: true }))
         .map((entry) => ({ name: entry.name, type: entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other' })),
     },
-    agents: { currentInitiator: () => agent },
+    agents: { currentInitiator: options.currentInitiator ?? (() => agent) },
     systemPrompt: { context: (section: Section) => { sections.push(section); return () => undefined } },
-    sandboxPolicy: { resolve: () => undefined },
+    sandboxPolicy: { resolve: () => options.policy },
     tools: { register: (tool: FakeTool) => { tools.push(tool); return () => undefined } },
     skills: { registerProvider: (create: (control: unknown) => unknown) => { factory = create; return () => undefined } },
     effect: (fn: () => unknown) => fn(),
     on: (event: string, handler: (...args: never[]) => unknown) => { handlers.set(event, handler); return () => undefined },
     logger: { warn: () => undefined },
+    get: (key: string) => key === 'approval' ? approvalService : undefined,
   }
 
   const config = {
@@ -126,6 +168,8 @@ function harness(workspace: string = WORKSPACE, options: { readonly globalRoot?:
       (next ?? (async () => ({ kind: 'allow' }))) as never,
     ),
     skillProvider: () => factory?.(control) as { list: (o: unknown) => Promise<readonly { name: string }[]> } | undefined,
+    writes,
+    approvalRequests,
   }
 }
 
@@ -149,6 +193,38 @@ async function settled(read: () => string, ready: (text: string) => boolean): Pr
  */
 const section = (sections: readonly Section[] & { readonly agent?: FakeAgent }, name: string): string =>
   sections.find((entry) => entry.name === name)?.text({ agent: sections.agent ?? AGENT }) ?? ''
+
+/**
+ * A `tools/result` execution in the 0.4.0-rc.1 `ToolExecution` shape.
+ *
+ * The real event carries call identity, a token, and required cancellation
+ * alongside the name/arguments/agent the row reads. Fixtures model the whole
+ * shape so a future contract change cannot hide behind a minimal stub.
+ */
+function toolExecution(overrides: {
+  readonly name?: string
+  readonly arguments?: unknown
+  readonly agent?: FakeAgent
+  readonly signal?: AbortSignal
+} = {}) {
+  const callId = 'call-1'
+  return {
+    callId,
+    rootCallId: callId,
+    token: Symbol('tool-execution'),
+    name: 'read',
+    arguments: {},
+    agent: AGENT,
+    signal: new AbortController().signal,
+    ...overrides,
+  }
+}
+
+/** A frozen successful `ToolExecutionResult` in the 0.4.0-rc.1 shape. */
+const toolSuccess = () => ({ isError: false as const, value: null, content: [] })
+
+/** A frozen failed `ToolExecutionResult` in the 0.4.0-rc.1 shape. */
+const toolFailure = () => ({ isError: true as const, error: { code: 'E_TOOL', message: 'failed' }, content: [] })
 
 describe('row wiring', () => {
 
@@ -203,12 +279,10 @@ describe('the rules layer', () => {
     )
     expect(before).not.toContain('已触发的条件册')
 
-    harnessRef.emit('tools/result', {
-      name: 'read',
+    harnessRef.emit('tools/result', toolExecution({
       arguments: { file_path: join(WORKSPACE, 'server', 'Service.cs') },
       agent: AGENT,
-      signal: new AbortController().signal,
-    }, { isError: false })
+    }), toolSuccess())
 
     const after = await settled(
       () => section(harnessRef.sections, 'workspace-rules'),
@@ -226,12 +300,10 @@ describe('the rules layer', () => {
       (value) => value.includes('尚未触发的条件册'),
     )
 
-    harnessRef.emit('tools/result', {
-      name: 'read',
+    harnessRef.emit('tools/result', toolExecution({
       arguments: { file_path: join(WORKSPACE, 'README.md') },
       agent: AGENT,
-      signal: new AbortController().signal,
-    }, { isError: false })
+    }), toolSuccess())
     await new Promise((resolve) => { setTimeout(resolve, 20) })
 
     expect(section(harnessRef.sections, 'workspace-rules')).not.toContain('已触发的条件册')
@@ -244,12 +316,10 @@ describe('the rules layer', () => {
       (value) => value.includes('尚未触发的条件册'),
     )
 
-    harnessRef.emit('tools/result', {
-      name: 'read',
+    harnessRef.emit('tools/result', toolExecution({
       arguments: { file_path: join(WORKSPACE, 'server', 'Service.cs') },
       agent: AGENT,
-      signal: new AbortController().signal,
-    }, { isError: true })
+    }), toolFailure())
     await new Promise((resolve) => { setTimeout(resolve, 20) })
 
     expect(section(harnessRef.sections, 'workspace-rules')).not.toContain('已触发的条件册')
@@ -332,12 +402,10 @@ describe('project-level layer switches', () => {
 
     expect(section(harnessed.sections, 'workspace-rules')).toBe('')
 
-    harnessed.emit('tools/result', {
-      name: 'read',
+    harnessed.emit('tools/result', toolExecution({
       arguments: { file_path: join(workspace, 'server', 'x.cs') },
       agent: { session: { header: { cwd: workspace } } },
-      signal: new AbortController().signal,
-    }, { isError: false })
+    }), toolSuccess())
     await new Promise((resolve) => { setTimeout(resolve, 20) })
     expect(section(harnessed.sections, 'workspace-rules')).toBe('')
 
@@ -576,5 +644,133 @@ describe('the global scope and the self layers', () => {
     const found = await read?.execute({ file: '00-global.md', scope: 'global' }) as { ok: boolean, text: string }
     expect(found.ok).toBe(true)
     expect(found.text).toContain('所有项目都遵守这一条')
+  })
+})
+
+describe('the 0.4.0-rc.1 runtime contracts', () => {
+  it('warms a workspace from the `agent/created` payload when no initiator boundary is active', async () => {
+    const createdAgent: FakeAgent = { session: { header: { cwd: WORKSPACE } } }
+    // Outside an initiator boundary the row has no agent to read; the creation
+    // announcement is what hands it one. The 0.4.0-rc.1 payload carries
+    // `source` and an optional `signal` alongside `agent`.
+    const harnessed = harness(WORKSPACE, { currentInitiator: () => undefined })
+    const read = harnessed.tools.find((tool) => tool.name === 'memory_read')
+
+    const before = await read?.execute({ layer: 'index' }) as { ok: boolean, error?: string }
+    expect(before.ok).toBe(false)
+    expect(before.error).toContain('无法确定当前会话的工作区')
+
+    harnessed.emit('agent/created', {
+      agent: createdAgent,
+      source: 'startup',
+      signal: new AbortController().signal,
+    })
+
+    const after = await read?.execute({ layer: 'index' }) as { ok: boolean, text?: string }
+    expect(after.ok).toBe(true)
+    expect(after.text).toContain('二、用户偏好')
+  })
+})
+
+describe('global writes through the 0.4.0-rc.1 sandbox escalation seam', () => {
+  let workspace: string
+  let globalRoot: string
+  let memoryPath: string
+
+  beforeEach(async () => {
+    const base = await mkdtemp(join(tmpdir(), 'dsh-sandbox-'))
+    workspace = join(base, 'project')
+    globalRoot = join(base, 'home')
+    memoryPath = join(globalRoot, 'memory', 'MEMORY.md')
+    await mkdir(join(workspace, '.dsh'), { recursive: true })
+    await mkdir(join(globalRoot, 'memory'), { recursive: true })
+  })
+
+  afterEach(async () => {
+    await rm(dirname(workspace), { recursive: true, force: true })
+  })
+
+  const globalArgs = (extra: Record<string, unknown> = {}) => ({
+    scope: 'global',
+    kind: 'preference',
+    content: '用户偏好：回答先给结论，再给理由。',
+    ...extra,
+  })
+
+  const execution = () => ({
+    agent: { session: { header: { cwd: workspace } } },
+    callId: 'call-1',
+    signal: new AbortController().signal,
+  })
+
+  it('refuses without escalation under read-only, then passes the approved mode to fs.writeText', async () => {
+    const harnessed = harness(workspace, {
+      globalRoot,
+      policy: { mode: 'read-only', workspaceRoot: workspace },
+      approval: async () => 'allowed-once',
+    })
+    const write = harnessed.tools.find((tool) => tool.name === 'memory_write')
+    const exec = execution()
+
+    const denied = await write?.execute(globalArgs(), exec) as { ok: boolean, written: boolean, error: string }
+    expect(denied.ok).toBe(false)
+    expect(denied.written).toBe(false)
+    expect(denied.error).toContain('写不到全局记忆文件')
+    expect(harnessed.approvalRequests).toHaveLength(0)
+    expect(harnessed.writes).toHaveLength(0)
+    expect(existsSync(memoryPath)).toBe(false)
+
+    const allowed = await write?.execute(globalArgs({
+      sandbox_permissions: 'danger-full-access',
+      justification: '写入跨工作区长期偏好',
+    }), exec) as { ok: boolean, written: boolean }
+    expect(allowed.ok).toBe(true)
+    expect(allowed.written).toBe(true)
+
+    // `approveEscalation` asked exactly once, naming this tool and target mode.
+    expect(harnessed.approvalRequests).toHaveLength(1)
+    expect(harnessed.approvalRequests[0]).toMatchObject({
+      toolName: 'memory_write',
+      reason: expect.stringContaining('escalate sandbox to danger-full-access'),
+    })
+    // The widened mode is per-call: it reached fs.writeText and did not alter
+    // the standing policy the next call resolves.
+    expect(harnessed.writes).toHaveLength(1)
+    expect(harnessed.writes[0]?.policy).toMatchObject({ mode: 'danger-full-access', workspaceRoot: workspace })
+    expect(await readFile(memoryPath, 'utf8')).toContain('用户偏好：回答先给结论，再给理由。')
+  })
+
+  it('writes nothing when the escalation is rejected', async () => {
+    const harnessed = harness(workspace, {
+      globalRoot,
+      policy: { mode: 'read-only', workspaceRoot: workspace },
+      approval: async () => 'rejected',
+    })
+    const write = harnessed.tools.find((tool) => tool.name === 'memory_write')
+
+    await expect(write?.execute(globalArgs({
+      sandbox_permissions: 'danger-full-access',
+      justification: '写入跨工作区长期偏好',
+    }), execution())).rejects.toThrow(/rejected/)
+
+    expect(harnessed.approvalRequests).toHaveLength(1)
+    expect(harnessed.writes).toHaveLength(0)
+    expect(existsSync(memoryPath)).toBe(false)
+  })
+
+  it('rejects a half-specified escalation before asking anyone', async () => {
+    const harnessed = harness(workspace, {
+      globalRoot,
+      policy: { mode: 'read-only', workspaceRoot: workspace },
+      approval: async () => 'allowed-once',
+    })
+    const write = harnessed.tools.find((tool) => tool.name === 'memory_write')
+
+    await expect(write?.execute(globalArgs({
+      sandbox_permissions: 'danger-full-access',
+    }), execution())).rejects.toThrow(/requires a justification/)
+
+    expect(harnessed.approvalRequests).toHaveLength(0)
+    expect(harnessed.writes).toHaveLength(0)
   })
 })

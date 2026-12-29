@@ -133,7 +133,7 @@ DSH 自身不认识 `.workbuddy/`，也没有任何"记忆"或"人格"机制：
 package.json          # 包清单；dsh.bundle.patch 是「可被管理器安装的 Bundle」的入场券
 cordis.patch.yml      # Bundle 载荷：把 workspace-conventions 这一行插进 profile 的层栈
 tsconfig.json         # 独立严格配置（对齐 harness 的 tsconfig.base.json 开关）
-src/index.ts          # 装配层：配置、14 个工具、7 个 prompt 段落、技能 provider、触碰追踪
+src/index.ts          # 装配层：配置、12 个工具、5 个 prompt 段落、技能 provider、触碰追踪
 src/scope.ts          # 双层作用域：全局根解析、各层目录、路径包含判断
 src/persona.ts        # 人格片段（纯逻辑）：解析、排序、遮蔽合并、预算渲染
 src/memory.ts         # 记忆模型（纯逻辑）：准入、条目渲染、索引编辑、流水盘点
@@ -269,7 +269,7 @@ pnpm typecheck  # tsc -p tsconfig.json --noEmit
 
 `lib/` 不入库（见 `.gitignore`），但**必须构建后才会被加载**，因为 DSH 按 `main`/`exports` 加载。`build` 会先清空 `lib/`：`tsc` 不会删除输出目录里已存在的陈旧文件，而校验脚本按固定路径 import 构建产物，留着旧副本会静默加载过期代码。
 
-仓库根的 `pnpm-workspace.yaml` 只做一件事：用 `minimumReleaseAgeExclude` 列出本次升级到 `0.3.0-rc.2` 的 DSH 包。这些包刚发布，pnpm 12 的依赖冷却（`minimumReleaseAge`）会拦截；排除项只针对精确的 `包名@版本`，**不要**为此全局关闭冷却或改成 `minimumReleaseAge: 0`。
+仓库根的 `pnpm-workspace.yaml` 只服务 pnpm 12 的依赖冷却（`minimumReleaseAge`）。它保留了 `minimumReleaseAgeExclude` 列表，当前为空：本次升级到 `0.4.0-rc.1` 的那些包在安装时已超过 24 小时冷却窗口，无需排除项。若日后升级到刚发布的版本被 `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` 拦截，把对应精确的 `包名@版本` 加进去；**不要**为此全局关闭冷却或改成 `minimumReleaseAge: 0`。
 
 ## 校验 profile 覆盖真的命中了
 
@@ -335,11 +335,11 @@ dsh plugin --profile <profile> add <本仓库所在目录的绝对路径>
 
 ## 升级注意
 
-- 兼容门禁在 dsh 0.2.1-alpha.3 起**先看 `engines.dsh`**；声明了它，dsh peer 范围就不再参与判定。本包 0.10.0 起声明 `engines.dsh: ^0.3.0-rc.2`，peer 同步收窄到 `^0.3.0-rc.2`（0.2.x 不再承诺：构建用的静态类型已对齐到 DSH 0.3.0-rc.2，和 0.2.x 的运行时不再保证一致）。升到更新的 dsh 时先改这两处，或用 `dsh plugin --profile web allow-version` 授予精确版本豁免；否则**整个 Bundle 会在启动时被静默跳过**（不报错，只在日志里留一行）。
-- 门禁的 semver 判定带 `includePrerelease: true`（`packages/boot/app-boot/src/plugin-compatibility.ts`），所以 `^0.3.0-rc.2` 能接受 `0.3.0-rc.2` 及其后的 `0.3.x`；但同一范围在**不带该选项**的普通 `semver.satisfies` 里会判 false——自己写校验脚本时别用默认选项，否则会得到与 DSH 相反的结论。
-- DSH 0.3 的运行要求是 Node `^24.22.3 || >=26.13.1`（见 deepseek-harness 根 `package.json` 的 `engines.node`，升级指南 `v0.2.3-alpha.1/node-24-22-3` 也说明不再支持旧 24.x）；本包 `engines.node` 同步收窄。开发机的旧 Node 可能仍能跑 `pnpm test`，但不代表 DSH 运行时支持它。
+- 兼容门禁在 dsh 0.2.1-alpha.3 起**先看 `engines.dsh`**；声明了它，dsh peer 范围就不再参与判定。本包 0.11.0 起声明 `engines.dsh: ^0.4.0-rc.1`，peer 同步收窄到 `^0.4.0-rc.1`（0.3.x 不再承诺：构建用的静态类型已对齐到 DSH 0.4.0-rc.1，和 0.3.x 的运行时不再保证一致）。升到更新的 dsh 时先改这两处，或用 `dsh plugin --profile web allow-version` 授予精确版本豁免；否则**整个 Bundle 会在启动时被静默跳过**（不报错，只在日志里留一行）。
+- 门禁的 semver 判定带 `includePrerelease: true`（`packages/boot/app-boot/src/plugin-compatibility.ts`），所以 `^0.4.0-rc.1` 能接受 `0.4.0-rc.1` 及其后的 `0.4.x`；但同一范围在**不带该选项**的普通 `semver.satisfies` 里会判 false——自己写校验脚本时别用默认选项，否则会得到与 DSH 相反的结论。
+- DSH 0.4 的运行要求仍是 Node `^24.22.3 || >=26.13.1`（见 deepseek-harness 根 `package.json` 的 `engines.node`，升级指南 `v0.2.3-alpha.1/node-24-22-3` 也说明不再支持旧 24.x）；本包 `engines.node` 同步保持。开发机的旧 Node 可能仍能跑 `pnpm test`，但不代表 DSH 运行时支持它。
 - `devDependencies` 里的 `@deepseek-ai/dsh-*` 必须与**正在跑的运行时**同一个版本：它是构建时的类型来源，也是 `link:` 安装后插件自己 `node_modules` 里的运行时副本来源。两者错版时 typecheck 全绿也说明不了运行时契约。
-- `@deepseek-ai/cordis` / `@deepseek-ai/schemastery` 不是 dsh 包，不参与兼容门禁；但版本要和 harness 的 vendored 副本对齐（当前 4.2.0 / 3.20.0；`0.3.0-rc.2` 的 dsh 包 peer 要求 `cordis ~4.2.0`、`schemastery ~3.20.0`），否则 `Config` 会被当成非原生 schema。
+- `@deepseek-ai/cordis` / `@deepseek-ai/schemastery` 不是 dsh 包，不参与兼容门禁；但版本要和 harness 的 vendored 副本对齐（当前 4.3.0 / 3.21.0；`0.4.0-rc.1` 的 dsh 包 peer 要求 `cordis ~4.3.0`、`schemastery ~3.21.0`），否则 `Config` 会被当成非原生 schema。
 - `skills` 是**硬依赖**：DSH 的 web profile 里 skill 注册表恒在 host 平面（被禁用的只有各 preset 自己挂载的 `skill-filesystem` 行），缺注册表的组合本来就用不了技能。本行选择在挂载时直接报错，而不是静默降级。
 
 ## 已知限制（当前版本）
@@ -362,6 +362,21 @@ dsh plugin --profile <profile> add <本仓库所在目录的绝对路径>
 设计细节与逐层取舍见 [docs/DESIGN.zh.md](docs/DESIGN.zh.md)（[English](docs/DESIGN.md)）。
 
 ## 变更记录
+
+### 0.11.0 — 对齐 DSH 0.4.0-rc.1
+
+- **版本与依赖对齐**：`engines.dsh` → `^0.4.0-rc.1`；`peerDependencies` 的 8 个 `@deepseek-ai/dsh-*` → `^0.4.0-rc.1`；`devDependencies` 的 8 个 `@deepseek-ai/dsh-*` → `0.4.0-rc.1`；`@deepseek-ai/cordis` → `^4.3.0`、`@deepseek-ai/schemastery` → `^3.21.0`（对齐 harness vendored 的 Cordis 4.3.0 / Schemastery 3.21.0；0.4.0-rc.1 的 dsh 包 peer 要求 `~4.3.0` / `~3.21.0`）。`engines.node` 保持 `^24.22.3 || >=26.13.1`（与 DSH 0.4 根 `package.json` 一致）。
+- **`pnpm-workspace.yaml`**：移除已过期的 `0.3.0-rc.2` 精确排除项，保留空的 `minimumReleaseAgeExclude` 与说明——安装 0.4.0-rc.1 时已超过 pnpm 12 的 24 小时冷却窗口，未触发 `minimumReleaseAge`；没有全局关闭冷却。
+- **破坏性变更核对结论（无需改源码）**：按 `docs/upgrade-guide/` 的 `v0.3.0-rc.2`、`v0.3.0-rc.3`、`v0.3.0-rc.4`、`v0.4.0-alpha.1`、`v0.4.0-alpha.2`、`v0.4.0-alpha.3` 与目标 checkout 源码逐项核对，本包用到的接口均兼容：
+  - 工作区存储/服务（`workspace-environment`、`workspace-client-environments`、`workspace-identity-by-id`）：`Workspace.path` / `Workspace.status()` / `IWorkspaces` / `workspace/follow` / 定时任务与 webhook 的 `workspaceId` 都不在本包代码里；本包始终从会话头 `session.header.cwd` 读当前目录，该字段在 `@deepseek-ai/dsh-session` 与 `sandbox-policy` 中仍存在。
+  - Agent 生命周期（`agent-factory-start`、`agent-loop-create`、`agent-carrier`）：本包不注册工厂、不调用 `agentLoop.create`、不导入 `agentCarrier`；仍只依赖 `ctx.agents.currentInitiator()`（`packages/core/agent/src/index.ts` 保留）。`agent/created` 的 payload `{ agent, source, signal? }` 与 0.3.0-rc.2 相同（`packages/core/agent/src/runtime-types.ts`），本包只读 `agent`。
+  - Cordis（`cordis-event-options`、`cordis-associate-colon`、`cordis-std-timer`）：`ctx.on()` 两处调用均为两参数，没有布尔第三参；`inject` 里的服务键没有 `remote.` / `connection.` / `uiSession.` 关联键，也不注入 `timer`。测试里的假 ctx 不受影响。
+  - 工具（`tool-registry-selector` 与 `tool-registry-roots`）：本包不引用已移除的 `@deepseek-ai/dsh-agent-tool-presentation`，只调用 `ctx.tools.register(defineTool(...))`；`defineTool`、`ToolExecution` / `ToolExecutionResult`、`tools/result` 的签名对已用字段（`name` / `arguments` / `agent` / `signal`、`result.isError`）没有破坏性变化。
+  - 沙箱（`@deepseek-ai/dsh-sandbox`）：`approveEscalation`、`validateEscalationArgs`、`writableRoots`、`EscalationApprover`、`SandboxExecutionPolicy` 的签名与调用方式不变；`sandboxPolicy.resolve({ session })` 仍可用（0.4.0 仅新增 `parent` 与执行级升级模式）。升级相关的 `workspace-root/change` 与 working-directory 行为在 0.3.0-rc.2 已存在，不是本次漂移。
+  - 技能 / prompt / fs / 值类型：`ctx.skills.registerProvider` 的 `SkillProvider`、`SkillCandidate`（`path` / `resourceBase` / `rank` / `locator`）保持；`systemPrompt.context` 的 `AssembleContext.agent` 仍由 `@deepseek-ai/dsh-agent` 增强提供；`FsInfo.version` / `size` 与 `JsonValue` 形状不变。`SkillLookupOptions.hostIsOnlyMachine` 为新增字段，本包未使用。
+  - 会话相关（`session-*` 与 `llm-type-map-declarations` 指南）：本包不实现 `SessionPersistence`、不消费 `session.fork` / `sessionData` / 历史事件，也不在 `@deepseek-ai/dsh-llm` 根入口声明映射表，无需迁移。
+- **回归测试**：`tests/plugin.spec.ts` 把 `tools/result` 夹具补齐为 0.4.0-rc.1 的完整 `ToolExecution` 形状，并新增：`agent/created` 新 payload 预热工作区缓存、真实 `@deepseek-ai/dsh-sandbox` 升级链路（read-only 下无升级参数被拒、批准后按 `danger-full-access` 写入并核对传给 `fs.writeText` 的策略、拒绝时不写、缺 `justification` 时被 `validateEscalationArgs` 拒绝）。测试 227 → 231 passed（另 1 skipped）。
+- **未改动** `cordis.patch.yml`（行 id / 配置结构不变）、工具名与行为契约；`lib/` 已用 0.4.0-rc.1 类型重建。2026-12-29 本机真实 web profile 重载后 `include:workspace-conventions` 为 `active`，实测 `memory_status` / `rule_status` 工具正常返回。
 
 ### 0.10.0 — 对齐 DSH 0.3.0-rc.2
 
